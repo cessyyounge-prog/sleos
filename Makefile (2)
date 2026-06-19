@@ -1,0 +1,98 @@
+# =============================================================================
+# SLeOS - Sierra Leone Operating System  |  COMP 323 Group Project
+# Makefile - tested on Ubuntu 22.04 / 24.04
+#
+# SETUP (run once):
+#   sudo apt-get install nasm gcc-multilib qemu-system-x86
+#
+# USAGE:
+#   make          -> compile and link sleos.elf
+#   make run      -> build + launch in QEMU
+#   make clean    -> remove build artefacts
+# =============================================================================
+
+# --- Toolchain ---------------------------------------------------------------
+CC   := gcc
+AS   := nasm
+LD   := ld
+
+# Auto-detect GCC's own include directory (provides stdint.h for -ffreestanding)
+GCC_INC := $(shell gcc -print-file-name=include)
+
+# --- Flags -------------------------------------------------------------------
+CFLAGS  := -m32 -ffreestanding -fno-stack-protector -fno-builtin \
+           -nostdlib -Wall -Wextra -O2                            \
+           -I$(GCC_INC) -I.
+
+ASFLAGS := -f elf32
+LDFLAGS := -m elf_i386 -T linker.ld -nostdlib
+
+# --- Targets -----------------------------------------------------------------
+KERNEL  := sleos.elf
+ISO     := sleos.iso
+
+ASM_OBJ := boot/boot.o
+C_OBJ   := kernel/kernel.o
+OBJS    := $(ASM_OBJ) $(C_OBJ)
+
+# --- Default goal ------------------------------------------------------------
+.DEFAULT_GOAL := all
+
+all: $(KERNEL)
+	@echo ""
+	@echo "  ============================================"
+	@echo "   SLeOS built successfully -> $(KERNEL)"
+	@echo "   Run with:  make run"
+	@echo "  ============================================"
+
+# --- Compile Assembly --------------------------------------------------------
+boot/boot.o: boot/boot.asm
+	$(AS) $(ASFLAGS) $< -o $@
+
+# --- Compile C ---------------------------------------------------------------
+kernel/kernel.o: kernel/kernel.c \
+                 drivers/vga.h drivers/keyboard.h \
+                 scheduler/scheduler.h memory/memory.h \
+                 fs/filesystem.h shell/shell.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# --- Link --------------------------------------------------------------------
+$(KERNEL): $(OBJS)
+	$(LD) $(LDFLAGS) -o $@ $^
+	@echo "[LD] Kernel linked: $@ ($$(du -h $@ | cut -f1))"
+
+# --- Run in QEMU (no display needed - works in WSL too) ----------------------
+run: $(KERNEL)
+	qemu-system-x86_64          \
+	  -kernel $(KERNEL)         \
+	  -m 64M                    \
+	  -nographic                \
+	  -serial mon:stdio         \
+	  -no-reboot                \
+	  -no-shutdown
+
+# --- Run with VGA window (requires display / X11 / WSLg) --------------------
+run-vga: $(KERNEL)
+	qemu-system-x86_64          \
+	  -kernel $(KERNEL)         \
+	  -m 64M                    \
+	  -no-reboot                \
+	  -no-shutdown
+
+# --- Create bootable ISO (needs grub-pc-bin xorriso) ------------------------
+iso: $(KERNEL)
+	mkdir -p iso/boot/grub
+	cp $(KERNEL)  iso/boot/sleos.elf
+	cp grub.cfg   iso/boot/grub/grub.cfg
+	grub-mkrescue -o $(ISO) iso 2>/dev/null
+	@echo "[ISO] Created: $(ISO)"
+
+run-iso: iso
+	qemu-system-x86_64 -drive file=$(ISO),media=cdrom -m 64M -no-reboot
+
+# --- Cleanup -----------------------------------------------------------------
+clean:
+	rm -f $(OBJS) $(KERNEL) $(ISO)
+	rm -rf iso/
+
+.PHONY: all run run-vga iso run-iso clean
